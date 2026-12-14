@@ -37,8 +37,8 @@ class AsmToolTfBroadcaster(Node):
         self.declare_parameter("publish_without_joint_state", True)
 
         self.asm_version = int(self.get_parameter("asm_version").value)
-        if self.asm_version not in (1, 2, 3, 4):
-            raise ValueError("asm_version must be 1, 2, 3, or 4")
+        if self.asm_version not in (1, 2, 3, 4, 5):
+            raise ValueError("asm_version must be 1, 2, 3, 4, or 5")
 
         self.parent_frame = str(self.get_parameter("parent_frame").value)
         self.encoder1_joint_state_topic = str(
@@ -70,6 +70,7 @@ class AsmToolTfBroadcaster(Node):
         self._joint1_position = 0.0
         self._joint2_position = 0.0
         self._joint3_position = 0.0
+        self._joint_stamps = [0, 0, 0]
         self._received_joint1 = False
         self._received_joint2 = False
         self._received_joint3 = False
@@ -98,7 +99,7 @@ class AsmToolTfBroadcaster(Node):
             self._on_encoder2_joint_state,
             qos_profile_sensor_data,
         )
-        if self.asm_version in (2, 4):
+        if self.asm_version in (2, 4, 5):
             self.create_subscription(
                 JointState,
                 self.encoder3_joint_state_topic,
@@ -125,6 +126,8 @@ class AsmToolTfBroadcaster(Node):
             return
         self._joint1_position = position
         self._received_joint1 = True
+        if self.asm_version == 5:
+            self._joint_stamps[0] = rclpy.time.Time.from_msg(msg.header.stamp).nanoseconds
 
     def _on_encoder2_joint_state(self, msg: JointState) -> None:
         position = self._read_joint_position(msg, self.encoder2_joint_name)
@@ -132,6 +135,8 @@ class AsmToolTfBroadcaster(Node):
             return
         self._joint2_position = position
         self._received_joint2 = True
+        if self.asm_version == 5:
+            self._joint_stamps[1] = rclpy.time.Time.from_msg(msg.header.stamp).nanoseconds
 
     def _on_encoder3_joint_state(self, msg: JointState) -> None:
         position = self._read_joint_position(msg, self.encoder3_joint_name)
@@ -139,6 +144,8 @@ class AsmToolTfBroadcaster(Node):
             return
         self._joint3_position = position
         self._received_joint3 = True
+        if self.asm_version == 5:
+            self._joint_stamps[2] = rclpy.time.Time.from_msg(msg.header.stamp).nanoseconds
 
     @staticmethod
     def _read_joint_position(
@@ -172,6 +179,12 @@ class AsmToolTfBroadcaster(Node):
             )
         ):
             return
+
+        if self.asm_version == 5:
+            # Never stamp missing or stale shared-bus positions as new TF.
+            now = self.get_clock().now().nanoseconds
+            if not all(t > 0 and 0 <= now - t <= 100_000_000 for t in self._joint_stamps):
+                return
 
         transforms = default_dynamic_transforms(
             self._joint1_position,

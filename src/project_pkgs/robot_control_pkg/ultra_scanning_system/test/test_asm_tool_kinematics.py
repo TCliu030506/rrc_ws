@@ -125,3 +125,16 @@ def test_v3_dynamic_transforms_ignore_joint3_and_keep_v2_rotary_joints():
     assert by_child["asm_tool_link2"].xyz == (0.0, 0.0, 0.068)
     assert by_child["asm_tool_link3"].parent == "asm_tool_link2"
     assert by_child["asm_tool_link3"].xyz == (0.00034889, 0.0, 0.0495)
+
+
+def test_v5_flange_slide_and_xy_axes():
+    fixed = {t.child: t for t in default_static_transforms("tool0", 5)}
+    assert math.isclose(fixed["asm_base"].quat_xyzw[2], 0.5)
+    assert fixed["asm_force_sensor_link"].xyz == (0.0, 0.0, 0.038)
+    assert fixed["asm_ee_site"].xyz == (0.0, 0.0, 0.02)
+
+    slide, rx, ry = default_dynamic_transforms(0.01, 0.2, -0.3, asm_version=5)
+    assert slide.child == rx.parent == "asm_tool_link_1"
+    assert math.isclose(slide.xyz[2], 0.05585)
+    assert math.isclose(rx.quat_xyzw[0], math.sin(0.1))
+    assert math.isclose(ry.quat_xyzw[1], math.sin(-0.15))

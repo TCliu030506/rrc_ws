@@ -154,7 +154,9 @@ class ContactScanTrajectoryNode(Node):
 
         # 当前状态缓存：current_pose 来自 TF 状态节点，latest_wrench 来自补偿后力传感器。
         self.current_pose: PoseState | None = None
-        self.latest_wrench = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        # V5 去皮完成前没有有效补偿力，不能以初始零值开始接近。
+        wait_for_wrench = self.declare_parameter('wait_for_first_wrench', False).value
+        self.latest_wrench = None if wait_for_wrench else (0.0,) * 6
         self.latest_wrench_frame = self.control_wrench_frame
         self.state = ContactScanState.APPROACH
 
@@ -263,6 +265,10 @@ class ContactScanTrajectoryNode(Node):
                 'Waiting for current EE pose...',
                 throttle_duration_sec=2.0,
             )
+            return
+
+        if self.latest_wrench is None:
+            self.get_logger().info('Waiting for compensated wrench...', throttle_duration_sec=2.0)
             return
 
         fn = normal_force(

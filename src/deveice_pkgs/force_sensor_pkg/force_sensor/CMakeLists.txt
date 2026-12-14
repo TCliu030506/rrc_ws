@@ -14,6 +14,7 @@ find_package(serial REQUIRED)
 find_package(force_sensor_msg REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(diagnostic_msgs REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
 install(
@@ -33,6 +34,16 @@ install(TARGETS force_sensor_node DESTINATION lib/${PROJECT_NAME})
 add_executable(force_sensor_axis_6 src/force_sensor_axis_6.cpp)
 ament_target_dependencies(force_sensor_axis_6 rclcpp geometry_msgs serial)
 install(TARGETS force_sensor_axis_6 DESTINATION lib/${PROJECT_NAME})
+
+add_executable(force_sensor_y75
+  src/force_sensor_y75.cpp
+  src/serial_transport.cpp
+  src/zkmd_device.cpp
+  src/zkmd_session.cpp)
+target_include_directories(force_sensor_y75 PRIVATE include)
+target_compile_features(force_sensor_y75 PRIVATE cxx_std_17)
+ament_target_dependencies(force_sensor_y75 rclcpp geometry_msgs diagnostic_msgs serial)
+install(TARGETS force_sensor_y75 DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)

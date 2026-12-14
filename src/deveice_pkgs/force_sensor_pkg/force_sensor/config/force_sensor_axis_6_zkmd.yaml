@@ -1,0 +1,21 @@
+force_sensor_axis_6:
+  ros__parameters:
+    backend: zkmd_y75_h32
+    # Bench connection: USB port 1. Verify frame and device settings on site.
+    forcesensorport: "/dev/serial/by-path/pci-0000:00:14.0-usb-0:1:1.0-port0"
+    frame_id: asm_force_sensor_link
+    topic_name: /external_force_torque_wrench
+    baudrate: 460800
+    # Stream receives continuously and uses this rate as the ROS publish limit.
+    zkmd_acquisition_mode: stream
+    forcesensor_rate: 200
+    zkmd_response_timeout_sec: 0.03
+    state_timeout_sec: 0.5
+    reconnect_interval_sec: 2.0
+    # 当前 Y75-H32 的实物报文已验证为小端。
+    zkmd_byte_order: little
+    # Device already outputs N and N*m.
+    zkmd_source_units: si
+    auto_zero: false
+    device_id: flange_force_sensor
+    config_version: zkmd-y75-h32-rs485-v1.7.1

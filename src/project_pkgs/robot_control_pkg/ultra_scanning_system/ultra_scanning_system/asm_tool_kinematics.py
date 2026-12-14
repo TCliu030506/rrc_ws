@@ -39,7 +39,7 @@ def has_required_joint_states(
 ) -> bool:
     if int(asm_version) in (1, 3):
         return bool(received_joint1 and received_joint2)
-    if int(asm_version) in (2, 4):
+    if int(asm_version) in (2, 4, 5):
         return bool(received_joint1 and received_joint2 and received_joint3)
     raise ValueError(f"Unsupported asm_version: {asm_version}")
 
@@ -75,6 +75,8 @@ def default_static_transforms(
         return _v3_static_transforms(parent_frame)
     if int(asm_version) == 4:
         return _v4_static_transforms(parent_frame)
+    if int(asm_version) == 5:
+        return _v5_static_transforms(parent_frame)
     raise ValueError(f"Unsupported asm_version: {asm_version}")
 
 
@@ -137,6 +139,9 @@ def default_dynamic_transforms(
         return _v3_dynamic_transforms(joint1_rad, joint2_rad)
     if int(asm_version) == 4:
         return _v4_dynamic_transforms(joint1_rad, joint2_rad, joint3_rad)
+    if int(asm_version) == 5:
+        # V5 encoder order is slide (m), X (rad), Y (rad).
+        return _v5_dynamic_transforms(joint1_rad, joint2_rad, joint3_rad)
     raise ValueError(f"Unsupported asm_version: {asm_version}")
 
 
@@ -303,3 +308,33 @@ def _v4_dynamic_transforms(
     joint3_m: float,
 ) -> list[TransformSpec]:
     return _v2_dynamic_transforms(joint1_rad, joint2_rad, joint3_m)
+
+
+def _v5_static_transforms(parent_frame: str) -> list[TransformSpec]:
+    # ASM V5 URDF fixed joints, with the measured +60 degree flange mounting.
+    z = (0.0, 0.0, 1.0)
+    return [
+        TransformSpec(parent_frame, "asm_base", (0.0, 0.0, 0.0),
+                      axis_angle_to_quat_xyzw(z, math.pi / 3)),
+        TransformSpec("asm_base", "asm_force_sensor_link", (0.0, 0.0, 0.038),
+                      axis_angle_to_quat_xyzw(z, math.pi)),
+        TransformSpec("asm_force_sensor_link", "asm_tool_base_link", (0.0, 0.0, 0.0),
+                      axis_angle_to_quat_xyzw(z, -math.pi)),
+        TransformSpec("asm_tool_base_link", "camera_link", (0.062501, 0.0, 0.006),
+                      IDENTITY_QUAT_XYZW),
+        TransformSpec("asm_tool_base_link", "laser_link", (-0.022607, 0.0955, 0.068),
+                      IDENTITY_QUAT_XYZW),
+        TransformSpec("asm_tool_link3", "asm_ee_site", (0.0, 0.0, 0.02),
+                      IDENTITY_QUAT_XYZW),
+    ]
+
+
+def _v5_dynamic_transforms(slide_m: float, rx_rad: float, ry_rad: float) -> list[TransformSpec]:
+    return [
+        TransformSpec("asm_tool_base_link", "asm_tool_link_1", (0.0, 0.0, 0.04585 + slide_m),
+                      IDENTITY_QUAT_XYZW),
+        TransformSpec("asm_tool_link_1", "asm_tool_link2", (0.0, 0.0, 0.1),
+                      axis_angle_to_quat_xyzw((1.0, 0.0, 0.0), rx_rad)),
+        TransformSpec("asm_tool_link2", "asm_tool_link3", (0.0, 0.0, 0.055),
+                      axis_angle_to_quat_xyzw((0.0, 1.0, 0.0), ry_rad)),
+    ]

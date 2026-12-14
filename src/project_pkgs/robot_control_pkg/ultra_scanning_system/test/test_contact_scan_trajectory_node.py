@@ -377,3 +377,14 @@ def test_fault_state_latches_first_fault_pose():
     )
 
     assert node.fault_hold_pose == first_pose
+
+
+def test_waiting_for_first_wrench_does_not_begin_approach():
+    node = object.__new__(ContactScanTrajectoryNode)
+    node.last_time = None
+    node.current_pose = PoseState(position=(0.0, 0.0, 0.0), orientation_xyzw=(0.0, 0.0, 0.0, 1.0))
+    node.latest_wrench = None
+    node.get_logger = lambda: FakeLogger()
+    node.trajectory = None
+    node._on_timer()
+    assert node.trajectory is None

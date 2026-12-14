@@ -75,6 +75,10 @@ class DynamicGravityCompensationNode(Node):
         self._refresh_link_coms()
         self._load_calibration_file()
         self._validate_lengths()
+        self.tare_samples = self.declare_parameter('startup_tare_samples', 0).value
+        self.tare_count = 0
+        self.tare_sum = np.zeros(6)
+        self.tare_offset = np.zeros(6)
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -255,6 +259,23 @@ class DynamicGravityCompensationNode(Node):
         except Exception as exc:  # noqa: BLE001
             self.get_logger().warn(f'Dynamic compensation failed: {exc}', throttle_duration_sec=1.0)
             return
+
+        if self.tare_samples > 0:
+            if msg.header.frame_id != self.sensor_frame:
+                return
+            if self.tare_count < self.tare_samples:
+                f, t = msg.wrench.force, msg.wrench.torque
+                residual = np.array([f.x, f.y, f.z, t.x, t.y, t.z]) - np.r_[force_model, torque_model]
+                if not np.isfinite(residual).all():
+                    return
+                self.tare_sum += residual
+                self.tare_count += 1
+                if self.tare_count == self.tare_samples:
+                    self.tare_offset = self.tare_sum / self.tare_samples
+                    self.get_logger().info(f'V5 startup tare (N, Nm): {self.tare_offset}')
+                return
+            force_model += self.tare_offset[:3]
+            torque_model += self.tare_offset[3:]
 
         comp = WrenchStamped()
         comp.header = msg.header

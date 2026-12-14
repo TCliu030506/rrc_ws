@@ -1,10 +1,12 @@
 from launch import LaunchDescription
 from launch.actions import (
+    DeclareLaunchArgument,
     IncludeLaunchDescription,
     TimerAction,
 )
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import PathJoinSubstitution
+from launch.conditions import LaunchConfigurationEquals
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
@@ -27,6 +29,7 @@ def generate_launch_description() -> LaunchDescription:
 
     # Realense2 相机节点
     realsense_node = Node(
+        condition=LaunchConfigurationEquals('asm_version', '4'),
         package='realsense2_camera',
         executable='realsense2_camera_node',
         output='screen',
@@ -62,7 +65,8 @@ def generate_launch_description() -> LaunchDescription:
 
     # 三编码器节点
     encoder_triple_launch = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
+        condition=LaunchConfigurationEquals('asm_version', '4'),
+        launch_description_source=PythonLaunchDescriptionSource(
             PathJoinSubstitution([
                 FindPackageShare('brt_rs485_encoder_pkg'),
                 'launch',
@@ -74,6 +78,7 @@ def generate_launch_description() -> LaunchDescription:
     # 力传感器节点
     force_sensor_node = Node(
         package='force_sensor',
+        condition=LaunchConfigurationEquals('asm_version', '4'),
         executable='force_sensor_axis_6',
         name='force_sensor_axis_6',
         output='screen',
@@ -87,6 +92,24 @@ def generate_launch_description() -> LaunchDescription:
         }],
     )
 
+    # V5 无相机配置，三个编码器共用一条 RS485 总线。
+    v5_encoders = Node(
+        condition=LaunchConfigurationEquals('asm_version', '5'),
+        package='brt_rs485_encoder_pkg', executable='shared_bus_node',
+        name='brt_encoder_shared_bus', output='screen',
+        parameters=[PathJoinSubstitution([
+            FindPackageShare('brt_rs485_encoder_pkg'), 'config', 'shared_bus_v5.yaml',
+        ])],
+    )
+    v5_force_sensor = Node(
+        condition=LaunchConfigurationEquals('asm_version', '5'),
+        package='force_sensor', executable='force_sensor_y75',
+        name='force_sensor_axis_6', output='screen',
+        parameters=[PathJoinSubstitution([
+            FindPackageShare('force_sensor'), 'config', 'force_sensor_axis_6_zkmd.yaml',
+        ])],
+    )
+
     # ASM 工具 TF 广播节点
     asm_tool_tf_broadcaster = Node(
         package='ultra_scanning_system',
@@ -94,7 +117,7 @@ def generate_launch_description() -> LaunchDescription:
         name='asm_tool_tf_broadcaster',
         output='screen',
         parameters=[{
-            'asm_version': ASM_VERSION,
+            'asm_version': LaunchConfiguration('asm_version'),
             'parent_frame': TOOL_FRAME,
             'publish_rate': 125.0,
         }],
@@ -117,6 +140,8 @@ def generate_launch_description() -> LaunchDescription:
     )
 
     return LaunchDescription([
+        DeclareLaunchArgument('asm_version', default_value=str(ASM_VERSION), choices=['4', '5']),
+        TimerAction(period=3.0, actions=[v5_encoders, v5_force_sensor]),
         # TimerAction(period=0.0, actions=[ur_driver_launch]),
         TimerAction(period=3.0, actions=[realsense_node]),
         TimerAction(period=3.0, actions=[force_sensor_node]),

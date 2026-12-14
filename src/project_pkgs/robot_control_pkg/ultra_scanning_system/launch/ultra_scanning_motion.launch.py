@@ -1,11 +1,12 @@
 from launch import LaunchDescription
 from launch.actions import (
+    DeclareLaunchArgument,
     IncludeLaunchDescription,
     SetEnvironmentVariable,
     TimerAction,
 )
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import PathJoinSubstitution
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
@@ -88,6 +89,7 @@ def _launch_file(package_name: str, *path_parts: str) -> PythonLaunchDescription
 
 
 def generate_launch_description():
+    is_v5 = PythonExpression([LaunchConfiguration('asm_version'), ' == 5'])
     path_map_file = PathJoinSubstitution([
         # FindPackageShare('robot_trajectory_planner'),
         # 'data',
@@ -126,8 +128,10 @@ def generate_launch_description():
             PathJoinSubstitution([
                 FindPackageShare('tool_gravity_compensation'),
                 'config',
-                # 'gravity_compensation_dynamic_params.yaml',
-                'gravity_compensation_dynamic_v2_merged_params.yaml',
+                PythonExpression([
+                    "'gravity_compensation_v5_params.yaml' if ", is_v5,
+                    " else 'gravity_compensation_dynamic_v2_merged_params.yaml'",
+                ]),
             ]),
             {
                 'wrench_in_topic': RAW_WRENCH_TOPIC,
@@ -197,6 +201,7 @@ def generate_launch_description():
             # 接近、预接触搜索、接触扫查、撤离和故障停机。
             'current_pose_topic': EE_POSE_TOPIC,
             'compensated_wrench_topic': COMPENSATED_WRENCH_TOPIC,
+            'wait_for_first_wrench': is_v5,
             'topic_desired_pose': DESIRED_POSE_TOPIC,
             'topic_desired_twist': DESIRED_TWIST_TOPIC,
             'topic_desired_accel': DESIRED_ACCEL_TOPIC,
@@ -320,6 +325,7 @@ def generate_launch_description():
     )
 
     actions = [
+        DeclareLaunchArgument('asm_version', default_value='4', choices=['4', '5']),
         SetEnvironmentVariable(
             'RCUTILS_LOGGING_SEVERITY_THRESHOLD',
             GLOBAL_LOG_LEVEL,

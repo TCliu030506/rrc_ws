@@ -1,0 +1,14 @@
+brt_encoder_shared_bus:
+  ros__parameters:
+    port: /dev/serial/by-path/pci-0000:00:14.0-usb-0:2:1.0-port0
+    baudrate: 115200
+    timeout: 0.02
+    # Target for one complete three-encoder poll; actual frequency requires measurement.
+    publish_rate_hz: 125.0
+    addresses: [1, 2, 3]
+    resolution: 4096
+    position_signs: [1.0, 1.0, -1.0]
+    # Encoder 1: metres; encoders 2 and 3: radians.
+    offsets: [-0.70, -3.141592653589793, 3.141592653589793]
+    # 24 revolutions * 4096 counts correspond to 1.5 m.
+    linear_metres_per_count: 0.0000152587890625
