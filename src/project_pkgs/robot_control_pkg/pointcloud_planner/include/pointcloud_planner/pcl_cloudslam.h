@@ -72,6 +72,7 @@ public:
     pcl_cloudslam();
     ~pcl_cloudslam();
 
+    bool capture_mecheye();
     bool pcl_filter();
     bool refine_roi_by_platform_and_normal();
     bool fit_local_workpiece_frame_from_refined_roi();

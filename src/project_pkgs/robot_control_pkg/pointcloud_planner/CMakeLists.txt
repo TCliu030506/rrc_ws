@@ -27,6 +27,8 @@ find_package(ament_index_cpp REQUIRED)
 find_package(X11 REQUIRED)
 # 查找 ur5_msg 包（关键步骤）
 find_package(ur5_msg REQUIRED)
+# V4 remains buildable without the Mech-Eye overlay.
+find_package(mecheye_ros_interface QUIET)
 # find_package(puncture_model REQUIRED)
 
 
@@ -66,6 +68,12 @@ ament_target_dependencies(pcl_cluster pcl_conversions)
 ament_target_dependencies(pcl_select pcl_conversions)
 ament_target_dependencies(curve_polyfit pcl_conversions)
 ament_target_dependencies(pcl_cloudslam rclcpp sensor_msgs pcl_conversions ur5_msg nlohmann_json ament_index_cpp)
+if(mecheye_ros_interface_FOUND)
+  ament_target_dependencies(pcl_cloudslam mecheye_ros_interface)
+  target_compile_definitions(pcl_cloudslam PRIVATE HAVE_MECHEYE)
+else()
+  message(STATUS "Mech-Eye interface not found: building RealSense only")
+endif()
 # include and link PCL
 target_include_directories(pcd_write PUBLIC ${PCL_INCLUDE_DIRS})
 target_include_directories(pcl_cluster PUBLIC ${PCL_INCLUDE_DIRS})

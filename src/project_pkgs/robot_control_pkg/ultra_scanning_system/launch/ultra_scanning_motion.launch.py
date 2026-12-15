@@ -1,7 +1,10 @@
+from pathlib import Path
+
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
     IncludeLaunchDescription,
+    OpaqueFunction,
     SetEnvironmentVariable,
     TimerAction,
 )
@@ -88,17 +91,25 @@ def _launch_file(package_name: str, *path_parts: str) -> PythonLaunchDescription
     )
 
 
+def _resolve_path(context):
+    if TRAJECTORY_PLANNER == 'current_pose_hold':
+        return
+    if LaunchConfiguration('asm_version').perform(context) == '5':
+        # Resolve the completed run before starting RTDE. Never fall back to a packaged V4 file.
+        link = Path.home() / '.ros/rrc_ws/v5/path_map_concave.txt'
+        if not link.is_symlink() or not link.is_file():
+            raise RuntimeError(f'No motion-eligible V5 plan at {link}. Preview paths are not executable.')
+        path = str(link.resolve(strict=True))
+    else:
+        path = PathJoinSubstitution([
+            FindPackageShare('pointcloud_planner'), 'data/path_planning', 'path_map_concave.txt',
+        ]).perform(context)
+    context.launch_configurations['scan_path_file'] = path
+
+
 def generate_launch_description():
     is_v5 = PythonExpression([LaunchConfiguration('asm_version'), ' == 5'])
-    path_map_file = PathJoinSubstitution([
-        # FindPackageShare('robot_trajectory_planner'),
-        # 'data',
-        # 'path_map_offset.txt',
-        FindPackageShare('pointcloud_planner'),
-        'data/path_planning',
-        'path_map_concave.txt',
-        # 'path_map.txt',
-    ])
+    path_map_file = LaunchConfiguration('scan_path_file')
 
     # 节点定义和参数配置
     # 系统初始化节点
@@ -326,6 +337,7 @@ def generate_launch_description():
 
     actions = [
         DeclareLaunchArgument('asm_version', default_value='4', choices=['4', '5']),
+        OpaqueFunction(function=_resolve_path),
         SetEnvironmentVariable(
             'RCUTILS_LOGGING_SEVERITY_THRESHOLD',
             GLOBAL_LOG_LEVEL,

@@ -7,6 +7,9 @@
 #include "../include/pointcloud_planner/roi_mode_utils.h"
 #include <ament_index_cpp/get_package_prefix.hpp>
 #include <ament_index_cpp/get_package_share_directory.hpp>
+#ifdef HAVE_MECHEYE
+#include <mecheye_ros_interface/srv/capture_point_cloud.hpp>
+#endif
 #include <X11/Xlib.h>
 #ifdef Success
 #undef Success
@@ -281,7 +284,12 @@ pcl_cloudslam::pcl_cloudslam():rclcpp::Node("pcl_cloudslam_node")
     const auto package_share_dir = std::filesystem::path(
         ament_index_cpp::get_package_share_directory("pointcloud_planner")
     );
-    const auto data_dir = std::filesystem::path(POINTCLOUD_PLANNER_SOURCE_DATA_DIR);
+    const bool v5 = declare_parameter<int>("asm_version", 4) == 5;
+    const auto data_dir = std::filesystem::path(v5 ?
+        declare_parameter<std::string>("v5_output_dir", "") : POINTCLOUD_PLANNER_SOURCE_DATA_DIR);
+    if (v5 && !data_dir.is_absolute()) {
+        throw std::invalid_argument("V5 requires an absolute planning output directory");
+    }
     const auto path_planning_dir = data_dir / "path_planning";
     std::filesystem::create_directories(path_planning_dir);
     file_path = data_dir.string() + "/";
@@ -289,8 +297,12 @@ pcl_cloudslam::pcl_cloudslam():rclcpp::Node("pcl_cloudslam_node")
     cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZ>>();
     is_record = true;
     is_areapicked = false;
-    pcl_sub = this->create_subscription<sensor_msgs::msg::PointCloud2>("/camera/camera/depth/color/points", 10, std::bind(&pcl_cloudslam::pcl_callback, this, std::placeholders::_1));
-        // 创建 robotstate 订阅者
+    if (!v5) {
+        pcl_sub = create_subscription<sensor_msgs::msg::PointCloud2>(
+            "/camera/camera/depth/color/points", 10,
+            std::bind(&pcl_cloudslam::pcl_callback, this, std::placeholders::_1));
+    }
+    // 创建 robotstate 订阅者
     robot_state_sub_ = this->create_subscription<ur5_msg::msg::RobotState>(
         "robotstate", 10, std::bind(&pcl_cloudslam::robot_state_callback, this, std::placeholders::_1));    // 创建 robotstate 订阅者
 
@@ -365,13 +377,29 @@ pcl_cloudslam::pcl_cloudslam():rclcpp::Node("pcl_cloudslam_node")
     declare_parameter<double>("premodel_cone_generatrix_angle_deg", 7.0);
     declare_parameter<double>("premodel_cone_sample_spacing", 0.002);
     declare_parameter<double>("function_premodel_sample_spacing", 0.0005);
-    // 加载相机变换矩阵
-    std::string camera_transform_path = file_path + "hand_eye_calibration.json";
-    RCLCPP_INFO(this->get_logger(), "Loading camera transform from: %s", camera_transform_path.c_str());
-    
-    if (!load_camera_transform(camera_transform_path)) {
-        RCLCPP_WARN(this->get_logger(), "Failed to load camera transform, using identity matrix");
-        camera_to_end_effector = Eigen::Matrix4d::Identity();
+    if (v5) {
+        // Already depth optical -> flange in metres. No RealSense color correction.
+        const auto values = declare_parameter("flange_T_camera", std::vector<double>{});
+        if (values.size() != 16) {
+            throw std::invalid_argument("Missing V5 flange_T_camera");
+        }
+        camera_to_end_effector = Eigen::Map<const Eigen::Matrix<double, 4, 4, Eigen::RowMajor>>(
+            values.data());
+        const auto rotation = camera_to_end_effector.topLeftCorner<3, 3>();
+        if (!camera_to_end_effector.allFinite() ||
+            !camera_to_end_effector.row(3).isApprox(Eigen::RowVector4d(0, 0, 0, 1)) ||
+            !rotation.isUnitary(1e-6) || std::abs(rotation.determinant() - 1) > 1e-6) {
+            throw std::invalid_argument("Invalid V5 flange_T_camera");
+        }
+    } else {
+        // 加载相机变换矩阵
+        std::string camera_transform_path = file_path + "hand_eye_calibration.json";
+        RCLCPP_INFO(this->get_logger(), "Loading camera transform from: %s", camera_transform_path.c_str());
+
+        if (!load_camera_transform(camera_transform_path)) {
+            RCLCPP_WARN(this->get_logger(), "Failed to load camera transform, using identity matrix");
+            camera_to_end_effector = Eigen::Matrix4d::Identity();
+        }
     }
     double tool_tip_x;
     double tool_tip_y;
@@ -410,6 +438,105 @@ void pcl_cloudslam::pcl_callback(const sensor_msgs::msg::PointCloud2::SharedPtr 
 
 }
 
+bool pcl_cloudslam::capture_mecheye()
+{
+#ifndef HAVE_MECHEYE
+    RCLCPP_ERROR(get_logger(), "Rebuild pointcloud_planner with the Mech-Eye ROS interface");
+    return false;
+#else
+    using Capture = mecheye_ros_interface::srv::CapturePointCloud;
+    using Cloud = sensor_msgs::msg::PointCloud2;
+    using Clock = std::chrono::steady_clock;
+    using namespace std::chrono_literals;
+
+    // The camera may publish before its service response reaches us.
+    Cloud::SharedPtr frame;
+    auto sub = create_subscription<Cloud>("/camera/camera/depth/color/points", 1,
+        [&frame](Cloud::SharedPtr msg) { frame = std::move(msg); });
+    auto client = create_client<Capture>("/capture_point_cloud");
+    rclcpp::executors::SingleThreadedExecutor executor;
+    executor.add_node(get_node_base_interface());
+    // Compare all observed states, including motion that returns to the starting pose.
+    ur5_msg::msg::RobotState::SharedPtr before;
+    bool moved = false;
+    auto deadline = Clock::now() + 15s;
+    auto wait_for = [&](auto ready) {
+        while (rclcpp::ok() && Clock::now() < deadline) {
+            if (before) {
+                const auto state = get_latest_robot_state();
+                for (size_t i = 0; i < 6; ++i) {
+                    if (!std::isfinite(state->carte_pos[i]) ||
+                        !(std::abs(state->joint_vel[i]) < 0.001) ||
+                        !(std::abs(state->joint_pos[i] - before->joint_pos[i]) < 0.001)) {
+                        moved = true;
+                    }
+                }
+            }
+            if (ready()) return true;
+            executor.spin_once(20ms);
+        }
+        return false;
+    };
+    if (!wait_for([&] { return client->service_is_ready() && sub->get_publisher_count() == 1
+                            && get_latest_robot_state(); })) {
+        RCLCPP_ERROR(get_logger(), "Waiting for Mech-Eye service, cloud publisher or robotstate timed out");
+        return false;
+    }
+
+    // robotstate has no exposure stamp. Only use stationary observations.
+    before = get_latest_robot_state();
+    if (!std::all_of(before->joint_vel.begin(), before->joint_vel.end(),
+                     [](double v) { return std::abs(v) < 0.001; })) {
+        RCLCPP_ERROR(get_logger(), "Need a stationary robot before Mech-Eye capture");
+        return false;
+    }
+    frame.reset();
+    deadline = Clock::now() + 15s;
+    auto future = client->async_send_request(std::make_shared<Capture::Request>());
+    if (!wait_for([&] { return future.wait_for(0s) == std::future_status::ready; })) {
+        RCLCPP_ERROR(get_logger(), "Mech-Eye capture timed out");
+        return false;
+    }
+    const auto reply = future.get();
+    if (reply->error_code != 0 || reply->cloud_frame_id != "mechmind_camera/point_cloud" ||
+        reply->cloud_stamp_sec <= 0) {
+        RCLCPP_ERROR(get_logger(), "Mech-Eye capture failed: %s", reply->error_description.c_str());
+        return false;
+    }
+    const auto at_reply = get_latest_robot_state();
+    if (!wait_for([&] {
+            return frame && frame->header.frame_id == reply->cloud_frame_id &&
+                frame->header.stamp.sec == reply->cloud_stamp_sec &&
+                frame->header.stamp.nanosec == reply->cloud_stamp_nanosec &&
+                get_latest_robot_state() != at_reply;
+        })) {
+        RCLCPP_ERROR(get_logger(), "No matching Mech-Eye cloud or post-capture robotstate");
+        return false;
+    }
+    if (moved) {
+        RCLCPP_ERROR(get_logger(), "Robot pose changed during Mech-Eye capture");
+        return false;
+    }
+    if (frame->data.empty() || frame->data.size() != size_t(frame->row_step) * frame->height ||
+        frame->row_step != size_t(frame->width) * frame->point_step || frame->is_bigendian) {
+        RCLCPP_ERROR(get_logger(), "Invalid Mech-Eye cloud layout");
+        return false;
+    }
+    for (const char *axis : {"x", "y", "z"}) {
+        const auto field = std::find_if(frame->fields.begin(), frame->fields.end(),
+            [axis](const auto &f) { return f.name == axis; });
+        if (field == frame->fields.end() || field->datatype != sensor_msgs::msg::PointField::FLOAT32 ||
+            field->count != 1 || size_t(field->offset) + sizeof(float) > frame->point_step) {
+            RCLCPP_ERROR(get_logger(), "Missing or invalid Mech-Eye XYZ field: %s", axis);
+            return false;
+        }
+    }
+    pcl_callback(frame);
+    RCLCPP_INFO(get_logger(), "Mech-Eye capture: %zu valid points", cloud->size());
+    return !cloud->empty();
+#endif
+}
+
 bool pcl_cloudslam::pcl_filter()
 {
     // save original pointcloud
@@ -429,7 +556,41 @@ bool pcl_cloudslam::pcl_filter()
 	pcl::PointCloud<pcl::PointXYZ>::Ptr cloud_filtered(new pcl::PointCloud<pcl::PointXYZ>);
 	vg.setInputCloud(cloud_original);
 	vg.setLeafSize(leaf, leaf, leaf);
-    vg.filter(*cloud_filtered);
+    // PCL returns the unfiltered input on int32 index overflow. Split only large
+    // V5 clouds at whole Z voxel boundaries, preserving the global grid and leaf size.
+    std::vector<pcl::IndicesPtr> slabs;
+    if (get_parameter("asm_version").as_int() == 5) {
+        if (cloud_original->empty() || !(leaf > 0)) return false;
+        Eigen::Vector4f lo, hi;
+        pcl::getMinMax3D(*cloud_original, lo, hi);
+        const float scale = 1.0f / leaf;
+        const auto cell = [scale](float value) { return int64_t(std::floor(value * scale)); };
+        const int64_t nx = cell(hi.x()) - cell(lo.x()) + 1;
+        const int64_t ny = cell(hi.y()) - cell(lo.y()) + 1;
+        const int64_t nz = cell(hi.z()) - cell(lo.z()) + 1;
+        const int64_t layers = std::numeric_limits<int32_t>::max() / nx / ny;
+        if (layers < 1) return false;
+        if (nz > layers) {
+            for (int64_t z = 0; z < nz; z += layers) {
+                slabs.push_back(std::make_shared<pcl::Indices>());
+            }
+            for (size_t i = 0; i < cloud_original->size(); ++i) {
+                const auto z = cell((*cloud_original)[i].z) - cell(lo.z());
+                slabs[z / layers]->push_back(i);
+            }
+        }
+    }
+    if (slabs.empty()) {
+        vg.filter(*cloud_filtered);
+    } else {
+        for (const auto &indices : slabs) {
+            if (indices->empty()) continue;
+            vg.setIndices(indices);
+            PointCloudXYZ part;
+            vg.filter(part);
+            *cloud_filtered += part;
+        }
+    }
     std::cout << "PointCloud after filtering has: " << cloud_filtered->points.size() << " data points." << std::endl; //*
     pcl::io::savePCDFileASCII (file_path+"pcl_filter.pcd", *cloud_filtered);
 
@@ -1114,6 +1275,12 @@ bool pcl_cloudslam::path_plan_concave()
                        << pose(3) << " " << pose(4) << " " << pose(5) << "\n";
     }
 
+    path_base_file.close();
+    if (!path_base_file) {
+        RCLCPP_ERROR(get_logger(), "Failed to write base path: %s", path_base_path.c_str());
+        return false;
+    }
+
     const std::string path_workpiece_path = plan_path + "path_map_concave_workpiece.txt";
     std::ofstream path_workpiece_file(path_workpiece_path, std::ios::trunc);
     if (!path_workpiece_file.is_open()) {
@@ -1748,13 +1915,20 @@ int main(int argc, char **argv)
     rclcpp::init(argc, argv);
 
     auto pcl_handle = std::make_shared<pcl_cloudslam>();
-    rclcpp::Rate collect_rate(30.0);
-    const auto collect_start_time = pcl_handle->now();
-    while (rclcpp::ok() && (pcl_handle->now() - collect_start_time).seconds() < 3.0) {
+    if (pcl_handle->get_parameter("asm_version").as_int() == 5) {
+        if (!pcl_handle->capture_mecheye()) {
+            rclcpp::shutdown();
+            return 1;
+        }
+    } else {
+        rclcpp::Rate collect_rate(30.0);
+        const auto collect_start_time = pcl_handle->now();
+        while (rclcpp::ok() && (pcl_handle->now() - collect_start_time).seconds() < 3.0) {
+            rclcpp::spin_some(pcl_handle);
+            collect_rate.sleep();
+        }
         rclcpp::spin_some(pcl_handle);
-        collect_rate.sleep();
     }
-    rclcpp::spin_some(pcl_handle);
 
     auto shutdown_node = []() {
         rclcpp::shutdown();
