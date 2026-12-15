@@ -12,8 +12,11 @@ class CommandSpec:
     command: list[str]
 
 
-def default_command_specs() -> list[CommandSpec]:
+def default_command_specs(asm_version: int = 4) -> list[CommandSpec]:
     """Return the built-in command mapping for the current UI buttons."""
+    if asm_version not in (4, 5):
+        raise ValueError("asm_version must be 4 or 5")
+    version_arg = f"asm_version:={asm_version}"
     return [
         CommandSpec(
             flag=1,
@@ -23,6 +26,7 @@ def default_command_specs() -> list[CommandSpec]:
                 "launch",
                 "ultra_scanning_system",
                 "ultra_scanning_hardware_init.launch.py",
+                version_arg,
             ],
         ),
         CommandSpec(
@@ -33,6 +37,7 @@ def default_command_specs() -> list[CommandSpec]:
                 "launch",
                 "pointcloud_planner",
                 "point_cloud_planning.launch.py",
+                version_arg,
             ],
         ),
         CommandSpec(
@@ -43,6 +48,7 @@ def default_command_specs() -> list[CommandSpec]:
                 "launch",
                 "ultra_scanning_system",
                 "ultra_scanning_motion.launch.py",
+                version_arg,
             ],
         ),
         CommandSpec(flag=4, name="reconstruct_3d", command=[]),

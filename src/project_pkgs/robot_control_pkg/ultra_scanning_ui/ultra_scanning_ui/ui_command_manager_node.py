@@ -26,6 +26,7 @@ class UICommandManagerNode(Node):
         super().__init__("ui_command_manager_node")
 
         self.declare_parameter("control_topic", "tus_control")
+        self.declare_parameter("asm_version", 4)
         self.command_specs = self._load_command_specs()
         self.processes: dict[int, subprocess.Popen] = {}
 
@@ -44,7 +45,7 @@ class UICommandManagerNode(Node):
     def _load_command_specs(self) -> list[CommandSpec]:
         """Load default commands, allowing parameters to override them."""
         specs = []
-        for default_spec in default_command_specs():
+        for default_spec in default_command_specs(self.get_parameter("asm_version").value):
             parameter_name = f"command_{default_spec.flag}"
             self.declare_parameter(
                 parameter_name,

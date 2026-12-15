@@ -22,6 +22,7 @@
   <exec_depend>tool_gravity_compensation</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>ultra_scanning_sim</exec_depend>
+  <exec_depend>ultra_scanning_ui</exec_depend>
   <exec_depend>ur5_rtde_control</exec_depend>
   <exec_depend>ur5_state_broadcaster</exec_depend>
   <exec_depend>ur_robot_driver</exec_depend>

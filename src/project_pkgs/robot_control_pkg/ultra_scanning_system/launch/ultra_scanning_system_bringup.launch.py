@@ -1,7 +1,8 @@
 from launch import LaunchDescription
-from launch.actions import EmitEvent, RegisterEventHandler
+from launch.actions import DeclareLaunchArgument, EmitEvent, RegisterEventHandler
 from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
@@ -19,9 +20,11 @@ def generate_launch_description():
         executable='ui_command_manager_node',
         name='ui_command_manager_node',
         output='screen',
+        parameters=[{'asm_version': LaunchConfiguration('asm_version')}],
     )
 
     return LaunchDescription([
+        DeclareLaunchArgument('asm_version', default_value='4', choices=['4', '5']),
         main_window_ui_node,
         ui_command_manager_node,
         RegisterEventHandler(
