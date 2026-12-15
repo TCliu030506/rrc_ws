@@ -64,6 +64,7 @@ def _plan(context):
         package='pointcloud_planner', executable='pcl_cloudslam', output='screen',
         parameters=[params, {
             'asm_version': 5, 'v5_output_dir': str(run),
+            'roi_max_cluster_size': 1_000_000,
             'flange_T_camera': [float(x) for row in matrix for x in row],
         }],
         remappings=[('/camera/camera/depth/color/points', '/mechmind/point_cloud')],
