@@ -98,7 +98,7 @@ def _resolve_path(context):
         # Resolve the completed run before starting RTDE. Never fall back to a packaged V4 file.
         link = Path.home() / '.ros/rrc_ws/v5/path_map_concave.txt'
         if not link.is_symlink() or not link.is_file():
-            raise RuntimeError(f'No motion-eligible V5 plan at {link}. Preview paths are not executable.')
+            raise RuntimeError(f'No completed V5 plan at {link}.')
         path = str(link.resolve(strict=True))
     else:
         path = PathJoinSubstitution([

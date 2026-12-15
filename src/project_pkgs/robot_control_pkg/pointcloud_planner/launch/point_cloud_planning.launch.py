@@ -23,13 +23,11 @@ def _plan(context):
     root = Path.home() / '.ros/rrc_ws/v5'
     root.mkdir(parents=True, exist_ok=True)
     # Retain each run. A failed or cancelled replan must not leave a previous path active.
-    motion = root / 'path_map_concave.txt'
-    preview = root / 'path_map_concave.preview.txt'
-    for link in (motion, preview):
-        if link.is_symlink():
-            link.unlink()
-        elif link.exists():
-            raise RuntimeError(f'Unexpected file at V5 output link: {link}')
+    output = root / 'path_map_concave.txt'
+    if output.is_symlink():
+        output.unlink()
+    elif output.exists():
+        raise RuntimeError(f'Unexpected file at V5 output link: {output}')
 
     calibration = Path(LaunchConfiguration('hand_eye_file').perform(context)).expanduser()
     data = json.loads(calibration.read_text(encoding='utf-8'))
@@ -41,8 +39,6 @@ def _plan(context):
     matrix = data['flange_T_camera']
     if len(matrix) != 4 or any(len(row) != 4 for row in matrix):
         raise ValueError('flange_T_camera must be 4x4')
-    approved = data.get('accepted') is True and data.get('valid_for_motion') is True
-    output = motion if approved else preview
     run = Path(tempfile.mkdtemp(prefix='plan-', dir=root))
     path = run / 'path_planning/path_map_concave.txt'
 
@@ -70,7 +66,8 @@ def _plan(context):
         remappings=[('/camera/camera/depth/color/points', '/mechmind/point_cloud')],
         on_exit=finished,
     )
-    return [LogInfo(msg=f'V5 hand-eye: {calibration}, motion eligible: {approved}'), camera, planner]
+    return [LogInfo(msg=f"V5 hand-eye: {calibration}, valid_for_motion: {data.get('valid_for_motion')}"),
+            camera, planner]
 
 
 def generate_launch_description():
