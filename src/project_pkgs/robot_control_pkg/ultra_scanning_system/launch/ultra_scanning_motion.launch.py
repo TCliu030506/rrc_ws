@@ -78,6 +78,7 @@ SERVO_ENABLE_DEBUG_POSE_PUBLISH = True
 SERVO_SPEED = 0.15
 SERVO_ACCELERATION = 0.1
 SERVO_LOOKAHEAD_TIME = 0.15
+SERVO_LOOKAHEAD_TIME_V5 = 0.03
 SERVO_GAIN = 200.0
 SERVO_TF_LOOKUP_TIMEOUT_SEC = 0.05
 
@@ -309,7 +310,9 @@ def generate_launch_description():
             'tf_lookup_timeout_sec': SERVO_TF_LOOKUP_TIMEOUT_SEC,
             'speed': SERVO_SPEED,
             'acceleration': SERVO_ACCELERATION,
-            'lookahead_time': SERVO_LOOKAHEAD_TIME,
+            'lookahead_time': PythonExpression([
+                f'{SERVO_LOOKAHEAD_TIME_V5} if ', is_v5, f' else {SERVO_LOOKAHEAD_TIME}',
+            ]),
             'gain': SERVO_GAIN,
             'enable_debug_pose_publish': SERVO_ENABLE_DEBUG_POSE_PUBLISH,
             'debug_pose_topic': TOOL_CMD_POSE_TOPIC,
