@@ -2,6 +2,8 @@ dynamic_gravity_compensation_node:
   ros__parameters:
     # V5 无相机。启动时保持工具静止、无接触，两路消费者共用同一零点。
     startup_tare_samples: 50
+    # 200 Hz 下 100 帧历史覆盖约 0.5 s。补偿力只保留最新帧，避免晚加入的可靠订阅读到积压数据。
+    compensated_wrench_depth: 1
     enable_inertia_compensation: false
     calibration_file: ''
     world_frame: base

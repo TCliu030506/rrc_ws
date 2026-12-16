@@ -25,6 +25,9 @@ class DynamicGravityCompensationNode(Node):
 
         self.declare_parameter('wrench_in_topic', '/external_force_torque_wrench')
         self.declare_parameter('wrench_out_topic', '/external_force_torque_wrench_compensated')
+        comp_depth = self.declare_parameter('compensated_wrench_depth', 100).value
+        if comp_depth < 1:
+            raise ValueError('compensated_wrench_depth must be positive')
         self.declare_parameter('gravity_wrench_topic', '/external_gravity_compensation_wrench_model')
         self.declare_parameter('enable_inertia_compensation', False)
         self.declare_parameter('accel_topic', '/asm_force_sensor_link/accel')
@@ -92,13 +95,13 @@ class DynamicGravityCompensationNode(Node):
                 self.accel_cb,
                 100,
             )
-        self.pub_comp = self.create_publisher(WrenchStamped, self.wrench_out_topic, 100)
+        self.pub_comp = self.create_publisher(WrenchStamped, self.wrench_out_topic, comp_depth)
         self.pub_model = self.create_publisher(WrenchStamped, self.gravity_wrench_topic, 100)
         self.pub_inertia_model = self.create_publisher(WrenchStamped, self.inertia_wrench_topic, 100)
 
         self.get_logger().info(
             'Dynamic gravity compensation ready. '
-            f'in={self.wrench_in_topic}, out={self.wrench_out_topic}, '
+            f'in={self.wrench_in_topic}, out={self.wrench_out_topic}, depth={comp_depth}, '
             f'model={self.gravity_wrench_topic}, world={self.world_frame}, '
             f'sensor={self.sensor_frame}, links={self.link_frames}, '
             f'inertia_enabled={self.enable_inertia_compensation}, '
