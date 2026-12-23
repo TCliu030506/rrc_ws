@@ -49,3 +49,13 @@ def test_unconfigured_buttons_have_no_command():
 
 def test_managed_processes_start_in_new_session():
     assert managed_process_popen_kwargs() == {"start_new_session": True}
+
+
+def test_cooperative_only_changes_v5_motion():
+    legacy = default_command_specs(5)
+    coop = default_command_specs(5, "cooperative")
+    assert command_for_flag(coop, 3) == command_for_flag(legacy, 3) + ["asm_control:=cooperative"]
+    for flag in (1, 2, 4):
+        assert command_for_flag(coop, flag) == command_for_flag(legacy, flag)
+    with pytest.raises(ValueError):
+        default_command_specs(4, "cooperative")

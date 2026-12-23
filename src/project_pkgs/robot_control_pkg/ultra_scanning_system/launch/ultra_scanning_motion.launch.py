@@ -3,11 +3,16 @@ from pathlib import Path
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
+    EmitEvent,
+    RegisterEventHandler,
     IncludeLaunchDescription,
     OpaqueFunction,
     SetEnvironmentVariable,
     TimerAction,
 )
+from launch.event_handlers import OnProcessExit
+from launch.events import Shutdown
+from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
@@ -93,6 +98,10 @@ def _launch_file(package_name: str, *path_parts: str) -> PythonLaunchDescription
 
 
 def _resolve_path(context):
+    if LaunchConfiguration('asm_control').perform(context) == 'cooperative':
+        if (LaunchConfiguration('asm_version').perform(context) != '5'
+                or TRAJECTORY_PLANNER != 'contact_scan' or not ENABLE_ADMITTANCE):
+            raise RuntimeError('cooperative requires V5 with contact_scan and control enabled')
     if TRAJECTORY_PLANNER == 'current_pose_hold':
         return
     if LaunchConfiguration('asm_version').perform(context) == '5':
@@ -110,6 +119,7 @@ def _resolve_path(context):
 
 def generate_launch_description():
     is_v5 = PythonExpression([LaunchConfiguration('asm_version'), ' == 5'])
+    cooperative = PythonExpression(["'", LaunchConfiguration('asm_control'), "' == 'cooperative'"])
     path_map_file = LaunchConfiguration('scan_path_file')
 
     # 节点定义和参数配置
@@ -205,10 +215,14 @@ def generate_launch_description():
     )
     contact_scan_trajectory_node = Node(
         package='ultra_scanning_system',
-        executable='contact_scan_trajectory_node',
+        executable=PythonExpression([
+            "'cooperative_scan' if ", cooperative, " else 'contact_scan_trajectory_node'",
+        ]),
         name='contact_scan_trajectory_node',
         output='screen',
-        parameters=[{
+        parameters=[PathJoinSubstitution([
+            FindPackageShare('ultra_scanning_system'), 'config', 'cooperative_v5.yaml',
+        ]), {
             # contact_scan 节点负责上层阶段状态机：
             # 接近、预接触搜索、接触扫查、撤离和故障停机。
             'current_pose_topic': EE_POSE_TOPIC,
@@ -250,6 +264,7 @@ def generate_launch_description():
 
     # 动态 admittance 控制器节点
     admittance_controller_node = Node(
+        condition=UnlessCondition(cooperative),
         package='robot_admittance_control',
         executable='admittance_controller_node',
         name='admittance_controller_node',
@@ -277,6 +292,7 @@ def generate_launch_description():
     )
     # 扫描位姿混合节点
     scan_pose_mux_node = Node(
+        condition=UnlessCondition(cooperative),
         package='ultra_scanning_system',
         executable='scan_pose_mux',
         name='scan_pose_mux',
@@ -293,6 +309,7 @@ def generate_launch_description():
     )
     # 一体化 servoL 执行节点
     rtde_servol_frame_pose_controller_node = Node(  # noqa: F841
+        condition=UnlessCondition(cooperative),
         package='ur5_rtde_control',
         executable='rtde_servol_frame_pose_controller_node',
         name='rtde_servol_frame_pose_controller_node',
@@ -319,6 +336,19 @@ def generate_launch_description():
         }],
     )
 
+    cooperative_servo = Node(
+        condition=IfCondition(cooperative),
+        package='ur5_rtde_control',
+        executable='cooperative_servo',
+        name='cooperative_servo',
+        output='screen',
+        parameters=[{
+            'robot_ip': ROBOT_IP,
+            'lookahead_time': SERVO_LOOKAHEAD_TIME_V5,
+            'gain': SERVO_GAIN,
+        }],
+    )
+
     # 超声采集触发节点
     frequency_tool_do_trigger_node = Node(
         package='ur5_rtde_control',
@@ -340,6 +370,8 @@ def generate_launch_description():
 
     actions = [
         DeclareLaunchArgument('asm_version', default_value='4', choices=['4', '5']),
+        DeclareLaunchArgument('asm_control', default_value='legacy',
+                              choices=['legacy', 'cooperative']),
         OpaqueFunction(function=_resolve_path),
         SetEnvironmentVariable(
             'RCUTILS_LOGGING_SEVERITY_THRESHOLD',
@@ -349,12 +381,22 @@ def generate_launch_description():
         # TimerAction(period=2.5, actions=[periodic_tool_io_demo]), # 周期性切换工具 DO0，用于触发超声采集。
     ]
 
+    # On loss of a cooperative controller process also terminate the trigger program.
+    for critical in (dynamic_gravity_compensation_node, contact_scan_trajectory_node,
+                     cooperative_servo):
+        actions.append(RegisterEventHandler(
+            OnProcessExit(target_action=critical, on_exit=[
+                EmitEvent(event=Shutdown(reason='cooperative control process exited')),
+            ]), condition=IfCondition(cooperative),
+        ))
+
     if ENABLE_ADMITTANCE:
         actions.extend([
             # TimerAction(period=0.0, actions=[force_sensor_motion_node]), #暂时不需要惯性力补偿
             TimerAction(period=0.1, actions=[dynamic_gravity_compensation_node]),
             TimerAction(period=0.1, actions=[scan_pose_mux_node]),
             TimerAction(period=0.1, actions=[rtde_servol_frame_pose_controller_node]),
+            TimerAction(period=0.1, actions=[cooperative_servo]),
             TimerAction(period=0.5, actions=[admittance_controller_node]),
             TimerAction(period=0.1, actions=[frequency_tool_do_trigger_node]),
         ])

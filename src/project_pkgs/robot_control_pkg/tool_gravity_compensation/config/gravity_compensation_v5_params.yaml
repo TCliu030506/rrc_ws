@@ -2,6 +2,8 @@ dynamic_gravity_compensation_node:
   ros__parameters:
     # V5 无相机。启动时保持工具静止、无接触，两路消费者共用同一零点。
     startup_tare_samples: 50
+    # 无相机 Y75，2026-12-21 多姿态复测。Fz 额外扣除 k · (G - G去皮)，G 为传感器系预测重力 (N)。
+    fz_gravity_coefficients: [0.11980769, 0.163377721, 0.07465805]
     # 200 Hz 下 100 帧历史覆盖约 0.5 s。补偿力只保留最新帧，避免晚加入的可靠订阅读到积压数据。
     compensated_wrench_depth: 1
     enable_inertia_compensation: false

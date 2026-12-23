@@ -13,6 +13,7 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        (os.path.join('share', package_name, 'config'), glob('config/*.yaml')),
         (os.path.join('share', package_name, 'launch'),
             glob(os.path.join('launch', '*.launch.py'))),
     ],
@@ -35,6 +36,7 @@ setup(
                 'contact_scan_trajectory_node = '
                 'ultra_scanning_system.contact_scan_trajectory_node:main'
             ),
+            'cooperative_scan = ultra_scanning_system.cooperative_scan:main',
             'scan_pose_mux = ultra_scanning_system.scan_pose_mux:main',
         ],
     },

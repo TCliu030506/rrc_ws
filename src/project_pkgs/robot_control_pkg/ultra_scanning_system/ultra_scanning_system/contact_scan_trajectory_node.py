@@ -259,6 +259,9 @@ class ContactScanTrajectoryNode(Node):
         now = time.monotonic()
         dt = 0.0 if self.last_time is None else max(0.0, now - self.last_time)
         self.last_time = now
+        self._run_cycle(dt)
+
+    def _run_cycle(self, dt):
 
         if self.current_pose is None:
             self.get_logger().info(
@@ -340,18 +343,7 @@ class ContactScanTrajectoryNode(Node):
                     # or self.current_pose
                 )
                 self.contact_settle_stable_time = 0.0
-                contact_path = apply_contact_offset(
-                    [
-                        (point.position, point.orientation_xyzw)
-                        for point in self.path_points
-                    ],
-                    delta_c=self.delta_c,
-                    approach_axis_sign=self.approach_axis_sign,
-                )
-                self.contact_path_points = [
-                    PoseState(position=position, orientation_xyzw=orientation)
-                    for position, orientation in contact_path
-                ]
+                self._prepare_contact_path()
                 self._set_state(
                     ContactScanState.CONTACT_SETTLE,
                     reason=f'contact established, delta_c={self.delta_c:.4f} m',
@@ -418,7 +410,7 @@ class ContactScanTrajectoryNode(Node):
                 or abs(fn - self.target_contact_force)
                 <= self.contact_settle_force_tolerance
             )
-            if target_reached and force_stable:
+            if target_reached and force_stable and self._settle_ready():
                 self.contact_settle_stable_time += dt
             else:
                 self.contact_settle_stable_time = 0.0
@@ -429,25 +421,7 @@ class ContactScanTrajectoryNode(Node):
                     or self.contact_settle_pose
                     or self.current_pose
                 )
-                aligned_path = align_contact_path_start(
-                    [
-                        (point.position, point.orientation_xyzw)
-                        for point in self.contact_path_points
-                    ],
-                    stable_pose=(
-                        scan_start_pose.position,
-                        scan_start_pose.orientation_xyzw,
-                    ),
-                )
-                self.contact_path_points = [
-                    PoseState(position=position, orientation_xyzw=orientation)
-                    for position, orientation in aligned_path
-                ]
-                self._ensure_trajectory(
-                    self.contact_path_points,
-                    loop_path=False,
-                    start_pose=scan_start_pose,
-                )
+                self._start_contact_scan(scan_start_pose)
                 self._set_state(
                     ContactScanState.CONTACT_SCAN,
                     reason='contact force settled',
@@ -466,9 +440,7 @@ class ContactScanTrajectoryNode(Node):
                     retract_distance=self.retract_distance,
                     approach_axis_sign=self.approach_axis_sign,
                 )
-                self._ensure_trajectory([
-                    PoseState(position=retract[0], orientation_xyzw=retract[1])
-                ], loop_path=False)
+                self._start_retract(final_pose, PoseState(*retract))
                 self._set_state(
                     ContactScanState.RETRACT,
                     reason='contact scan trajectory finished',
@@ -480,7 +452,7 @@ class ContactScanTrajectoryNode(Node):
             self._publish_zero_control_wrench()
             command = self._advance_trajectory(dt)
             self._publish_command(command)
-            if command.finished:
+            if command.finished and self._retract_ready(dt):
                 self._set_state(
                     ContactScanState.FINISHED,
                     reason='retract trajectory finished',
@@ -499,6 +471,50 @@ class ContactScanTrajectoryNode(Node):
             return
 
         self._publish_zero_control_wrench()
+
+    def _prepare_contact_path(self) -> None:
+        contact_path = apply_contact_offset(
+            [
+                (point.position, point.orientation_xyzw)
+                for point in self.path_points
+            ],
+            delta_c=self.delta_c,
+            approach_axis_sign=self.approach_axis_sign,
+        )
+        self.contact_path_points = [
+            PoseState(position=position, orientation_xyzw=orientation)
+            for position, orientation in contact_path
+        ]
+
+    def _start_contact_scan(self, scan_start_pose: PoseState) -> None:
+        aligned_path = align_contact_path_start(
+            [
+                (point.position, point.orientation_xyzw)
+                for point in self.contact_path_points
+            ],
+            stable_pose=(
+                scan_start_pose.position,
+                scan_start_pose.orientation_xyzw,
+            ),
+        )
+        self.contact_path_points = [
+            PoseState(position=position, orientation_xyzw=orientation)
+            for position, orientation in aligned_path
+        ]
+        self._ensure_trajectory(
+            self.contact_path_points,
+            loop_path=False,
+            start_pose=scan_start_pose,
+        )
+
+    def _settle_ready(self):
+        return True
+
+    def _start_retract(self, final_pose, goal):
+        self._ensure_trajectory([goal], loop_path=False)
+
+    def _retract_ready(self, dt):
+        return True
 
     def _ensure_trajectory(
         self,

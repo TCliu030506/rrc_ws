@@ -20,11 +20,14 @@ def generate_launch_description():
         executable='ui_command_manager_node',
         name='ui_command_manager_node',
         output='screen',
-        parameters=[{'asm_version': LaunchConfiguration('asm_version')}],
+        parameters=[{'asm_version': LaunchConfiguration('asm_version'),
+                     'asm_control': LaunchConfiguration('asm_control')}],
     )
 
     return LaunchDescription([
         DeclareLaunchArgument('asm_version', default_value='4', choices=['4', '5']),
+        DeclareLaunchArgument('asm_control', default_value='legacy',
+                              choices=['legacy', 'cooperative']),
         main_window_ui_node,
         ui_command_manager_node,
         RegisterEventHandler(

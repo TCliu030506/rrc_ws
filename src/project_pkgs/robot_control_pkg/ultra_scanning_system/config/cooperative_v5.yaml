@@ -1,0 +1,35 @@
+# V5 only. SI units m, rad, s, N, N m. Experimental limits, not mechanical endpoints.
+contact_scan_trajectory_node:
+  ros__parameters:
+    coop:
+      free_slide: 0.05
+      center_x: 0.0
+      center_y: 0.0
+      stroke_warn: 0.016
+      stroke_trip: 0.02
+      angle_warn: 0.105
+      angle_trip: 0.2617993877991494  # 15 degrees per axis from center
+      side_warn: 9.0
+      side_trip: 30.0
+      moment_warn: 5.0
+      moment_trip: 5.0
+      force_trip: 50.0
+      mass: 5.0
+      damping: 6000.0
+      stiffness: 10.0
+      force_tau: 0.005
+      z_limit: 0.03
+      z_speed: 0.01
+      entry_factor: 0.05
+      reference_tau: 1.0
+      reference_speed: 0.002
+      freeze_time: 2.0
+      angle_tau: 0.4
+      center_gain: 0.35
+      deadband: 0.00873
+      center_speed: 0.00873
+      center_limit: 0.0873
+      lever_tau: 0.15
+      lever_speed: 0.075
+      max_gap: 0.05
+      max_skew: 0.025

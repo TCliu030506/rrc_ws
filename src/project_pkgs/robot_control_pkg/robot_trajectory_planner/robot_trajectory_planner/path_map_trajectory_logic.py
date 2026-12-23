@@ -1,7 +1,7 @@
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
 
 
 """基于 path_map 的扫查轨迹纯逻辑工具。
@@ -224,6 +224,7 @@ class PathMapTrajectory:
         max_angular_speed: float,
         loop_path: bool,
         min_segment_duration: float = 0.0,
+        waypoint_transform: Callable[[int, PoseState], PoseState] | None = None,
     ) -> None:
         if not waypoints:
             raise ValueError('waypoints must not be empty')
@@ -234,17 +235,14 @@ class PathMapTrajectory:
         if min_segment_duration < 0.0:
             raise ValueError('min_segment_duration must be >= 0')
 
-        self._waypoints = [
-            PoseState(
-                position=_as_vector3(point.position),
-                orientation_xyzw=normalize_quat_xyzw(point.orientation_xyzw),
-            )
-            for point in waypoints
-        ]
-        self._current_pose = PoseState(
-            position=_as_vector3(start_pose.position),
-            orientation_xyzw=normalize_quat_xyzw(start_pose.orientation_xyzw),
-        )
+        # A prebuilt tuple plus a transform avoids a full path copy at contact.
+        # The default still validates and snapshots every input at construction.
+        self._waypoint_transform = waypoint_transform
+        if waypoint_transform is None:
+            self._waypoints = [self._normalized(point) for point in waypoints]
+        else:
+            self._waypoints = tuple(waypoints)
+        self._current_pose = self._normalized(start_pose)
         self._max_linear_speed = float(max_linear_speed)
         self._max_angular_speed = float(max_angular_speed)
         self._loop_path = bool(loop_path)
@@ -255,10 +253,25 @@ class PathMapTrajectory:
         self._segment_start = self._current_pose
         self._segment_elapsed = 0.0
         self._finished = False
+        self._target = self._load_target()
         self._segment_duration = self._compute_segment_duration(
             self._segment_start,
-            self._waypoints[self._target_index],
+            self._target,
         )
+
+    @staticmethod
+    def _normalized(point: PoseState) -> PoseState:
+        return PoseState(
+            position=_as_vector3(point.position),
+            orientation_xyzw=normalize_quat_xyzw(point.orientation_xyzw),
+        )
+
+    def _load_target(self) -> PoseState:
+        """Transform once per segment, never on each interpolation tick."""
+        point = self._waypoints[self._target_index]
+        if self._waypoint_transform is None:
+            return point
+        return self._normalized(self._waypoint_transform(self._target_index, point))
 
     @property
     def current_path_index(self) -> int:
@@ -297,12 +310,12 @@ class PathMapTrajectory:
             ratio = min(1.0, self._segment_elapsed / self._segment_duration)
             self._current_pose = interpolate_pose(
                 self._segment_start,
-                self._waypoints[self._target_index],
+                self._target,
                 ratio,
             )
 
             if self._segment_elapsed >= self._segment_duration - 1e-12:
-                self._current_pose = self._waypoints[self._target_index]
+                self._current_pose = self._target
                 self._finish_segment()
 
         # desired twist 根据本次 timer 周期实际发布的位姿变化计算。
@@ -340,9 +353,10 @@ class PathMapTrajectory:
 
         self._segment_start = self._current_pose
         self._segment_elapsed = 0.0
+        self._target = self._load_target()
         self._segment_duration = self._compute_segment_duration(
             self._segment_start,
-            self._waypoints[self._target_index],
+            self._target,
         )
 
     def _compute_segment_duration(self, start: PoseState, target: PoseState) -> float:

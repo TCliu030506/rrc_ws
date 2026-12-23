@@ -79,6 +79,13 @@ class DynamicGravityCompensationNode(Node):
         self._load_calibration_file()
         self._validate_lengths()
         self.tare_samples = self.declare_parameter('startup_tare_samples', 0).value
+        coefficients = self.declare_parameter('fz_gravity_coefficients', [0.0, 0.0, 0.0]).value
+        self.fz_gravity_coefficients = np.asarray(coefficients, dtype=float)
+        if self.fz_gravity_coefficients.shape != (3,) or not np.isfinite(self.fz_gravity_coefficients).all():
+            raise ValueError('fz_gravity_coefficients must contain three finite values')
+        if self.fz_gravity_coefficients.any() and self.tare_samples <= 0:
+            raise ValueError('Fz gravity correction requires startup_tare_samples > 0')
+        self.tare_gravity = np.zeros(3)
         self.tare_count = 0
         self.tare_sum = np.zeros(6)
         self.tare_offset = np.zeros(6)
@@ -272,11 +279,16 @@ class DynamicGravityCompensationNode(Node):
                 if not np.isfinite(residual).all():
                     return
                 self.tare_sum += residual
+                self.tare_gravity += gravity_force_model - self.force_bias
                 self.tare_count += 1
                 if self.tare_count == self.tare_samples:
                     self.tare_offset = self.tare_sum / self.tare_samples
+                    self.tare_gravity /= self.tare_samples
                     self.get_logger().info(f'V5 startup tare (N, Nm): {self.tare_offset}')
                 return
+            # Use only predicted gravity relative to the same tare window, never contact force.
+            gravity_delta = gravity_force_model - self.force_bias - self.tare_gravity
+            force_model[2] += self.fz_gravity_coefficients @ gravity_delta
             force_model += self.tare_offset[:3]
             torque_model += self.tare_offset[3:]
 
