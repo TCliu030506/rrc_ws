@@ -101,10 +101,12 @@ class Settings:
     deadband: float = .00873
     center_speed: float = .00873
     center_limit: float = .0873
+    rx_track_limit: float = math.radians(10.)
+    rx_track_speed: float = math.radians(1.)
     lever_tau: float = .15
     lever_speed: float = .075
     max_gap: float = .050
-    max_skew: float = .025
+    max_skew: float = .05
 
     def __post_init__(self):
         for field in fields(self):
@@ -115,7 +117,8 @@ class Settings:
         check(.045 <= self.free_slide <= .055 and
               .001 < self.stroke_warn < self.stroke_trip < .040, 'stroke settings')
         check(max(abs(self.center_x), abs(self.center_y)) < self.angle_warn and
-              self.deadband < self.angle_warn < self.angle_trip < .5, 'angle settings')
+              self.rx_track_limit < self.angle_trip
+              and self.deadband < self.angle_warn < self.angle_trip < .5, 'angle settings')
         check(self.side_warn < self.side_trip and self.moment_warn <= self.moment_trip,
               'load settings')
         check(0 <= self.stiffness and self.entry_factor <= 1. and self.max_gap <= .1
@@ -185,7 +188,7 @@ class CooperativeControl:
             check(abs(q) < .001 and abs(f) < 2., 'start requires unloaded slide')
             self.initial = (ax, ay)
             self.lever = [ax, ay]
-            self.filtered = list(angles)
+            self.filtered_y = angles[1]
             self.qref = q
             self.force = f
         if phase == 'approach':
@@ -215,7 +218,10 @@ class CooperativeControl:
             self.v = 0.
             return Output(self.last, q, self.qref, self.u, self.v, self.force, moment,
                           side, angles, tuple(self.correction), False, limited, False)
-        center = scanning and not limited and q > .001 and f >= 5. and abs(target-f) < 4.
+        contact_ok = scanning and q > .001 and f >= 5. and abs(target-f) < 4.
+        # Only Rx tracking may continue through Rx and lateral warnings.
+        track_rx = contact_ok and not timed_limit and abs(angles[1]) < c.angle_warn
+        center_ry = contact_ok and not limited
         if active:
             # Before spring compression a small command can change force sharply.
             # Apply the same entry gain in both directions for small errors.
@@ -244,14 +250,19 @@ class CooperativeControl:
             dq = clip((measured_q-self.qref)/c.reference_tau, c.reference_speed)
             self.qref += (min(0., dq) if inhibit else dq)*dt*(1.-fade*fade*(3.-2.*fade))
             for i, measured in enumerate((ax, ay)):
-                # Use a filtered *measured* lever arm for translation only.
                 change = lowpass(self.lever[i], measured, dt, c.lever_tau)-self.lever[i]
                 self.lever[i] += clip(change, c.lever_speed*dt)
-                e = lowpass(self.filtered[i], angles[i], dt, c.angle_tau)
-                self.filtered[i] = e
-                if center and abs(e) > c.deadband:
+            self.filtered_y = lowpass(self.filtered_y, angles[1], dt, c.angle_tau)
+            if track_rx:
+                # Rx tracks the measured joint in the inverse transform:
+                # initial_x - correction_x -> filtered Rx. No error integration.
+                rx_target = clip(self.initial[0]-self.lever[0], c.rx_track_limit)
+                self.correction[0] += clip(rx_target-self.correction[0], c.rx_track_speed*dt)
+            if center_ry:
+                e = self.filtered_y
+                if abs(e) > c.deadband:
                     rate = clip(c.center_gain*(e-math.copysign(c.deadband, e)), c.center_speed)
-                    self.correction[i] = clip(self.correction[i]+rate*dt, c.center_limit)
+                    self.correction[1] = clip(self.correction[1]+rate*dt, c.center_limit)
         else:
             self.v = 0.
         # Freeze all virtual geometry on retract. Do not invert measured TF again downstream.
@@ -273,4 +284,4 @@ class CooperativeControl:
                    and q > P_RESPONSE and abs(self.v) <= .002
                    and abs(q-self.qref) < .002)
         return Output(command, q, self.qref, self.u, self.v, self.force, moment, side,
-                      angles, tuple(self.correction), center, limited, settled)
+                      angles, tuple(self.correction), center_ry, limited, settled)

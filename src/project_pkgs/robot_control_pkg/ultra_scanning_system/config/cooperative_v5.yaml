@@ -27,9 +27,11 @@ contact_scan_trajectory_node:
       angle_tau: 0.4
       center_gain: 0.35
       deadband: 0.00873
-      center_speed: 0.00873
-      center_limit: 0.0873
+      center_speed: 0.00873  # Ry recentering rate (rad/s)
+      center_limit: 0.0873  # Ry recentering (rad)
+      rx_track_limit: 0.17453292519943295  # 10 deg
+      rx_track_speed: 0.017453292519943295  # 1 deg/s
       lever_tau: 0.15
       lever_speed: 0.075
       max_gap: 0.05
-      max_skew: 0.025
+      max_skew: 0.05

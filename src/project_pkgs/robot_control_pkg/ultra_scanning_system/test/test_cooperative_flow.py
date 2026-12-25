@@ -98,6 +98,9 @@ def run_flow(monkeypatch, tmp_path, inject=None, *, target=25.):
                   target_contact_force=target, force_ramp_rate=.5, pre_contact_speed=.0001,
                   approach_linear_speed=.02, max_linear_speed=.02, retract_distance=.05,
                   wait_for_first_wrench=True)
+    if inject in ('wait', 'skew'):
+        # A tighter skew limit is needed to exercise skew separately from message age.
+        params['coop.max_skew'] = .025
     if inject == 'lever':
         # Exercise the original lever-arm fault with the previous configured threshold.
         params.update({'coop.moment_warn': .55, 'coop.moment_trip': 1.1})
@@ -162,7 +165,7 @@ def run_flow(monkeypatch, tmp_path, inject=None, *, target=25.):
         for j, x in enumerate((.05-q, 0., 0.), 1):
             if inject == 'wait' and j == 3 and (i < 240 or 260 <= i < 280):
                 continue
-            if inject == 'stale' and via and j == 3:
+            if inject in ('stale', 'skew') and via and j == 3:
                 continue
             msg = JointState(name=[f'brt_encoder{j}_joint'], position=[x])
             msg.header.stamp = stamp().to_msg()
@@ -216,13 +219,14 @@ def test_flow_15n(monkeypatch, tmp_path):
     run_flow(monkeypatch, tmp_path, target=15.)
 
 
-def test_encoder_latest_sample_only(monkeypatch, tmp_path):
+def test_feedback_latest_sample_only(monkeypatch, tmp_path):
     subscriptions = run_flow(monkeypatch, tmp_path, 'qos')
     for i in (1, 2, 3):
         qos = subscriptions[f'/encoder{i}/joint_state']
         assert qos.history == HistoryPolicy.KEEP_LAST and qos.depth == 1
         assert qos.reliability == ReliabilityPolicy.BEST_EFFORT
         assert qos.durability == DurabilityPolicy.VOLATILE
+    assert subscriptions['/external_force_torque_wrench_compensated'] == 1
     assert subscriptions['/tcp_pose_broadcaster/pose'] == 1
     assert subscriptions['/scan/cooperative/servo_status'] == 1
 
@@ -298,7 +302,7 @@ def test_segment_offsets_match_batch(delta):
 
 
 def test_skew_fault_reports_feedback_timing(monkeypatch, tmp_path, capsys):
-    run_flow(monkeypatch, tmp_path, 'stale')
+    run_flow(monkeypatch, tmp_path, 'skew')
     log = capsys.readouterr().out
     assert 'V5 cooperative fault: feedback skew' in log
     assert 'V5 feedback fault phase=contact_settle age_ms(header/receipt)' in log

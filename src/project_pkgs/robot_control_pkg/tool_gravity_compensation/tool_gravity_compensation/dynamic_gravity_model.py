@@ -112,16 +112,17 @@ def predict_dynamic_gravity_wrench(g_sensor, transforms, params) -> tuple[np.nda
     if force_model.shape != (3,) or torque_model.shape != (3,):
         raise ValueError('force_bias and torque_bias must have shape (3,)')
 
+    # All links share g, so sum their first moments before taking one cross product.
+    first_moment = np.zeros(3, dtype=float)
     for index, (transform, mass, com_local) in enumerate(zip(transforms, link_masses, link_coms)):
         rot = _as_matrix3(transform['rot'], f'transforms[{index}].rot')
         trans = _as_vector3(transform['trans'], f'transforms[{index}].trans')
         com = _as_vector3(com_local, f'link_coms[{index}]')
         com_sensor = trans + rot @ com
-        force_i = mass * g
-        torque_i = np.cross(com_sensor, force_i)
-        force_model += force_i
-        torque_model += torque_i
+        force_model += mass * g
+        first_moment += mass * com_sensor
 
+    torque_model += np.cross(first_moment, g)
     return force_model, torque_model
 
 

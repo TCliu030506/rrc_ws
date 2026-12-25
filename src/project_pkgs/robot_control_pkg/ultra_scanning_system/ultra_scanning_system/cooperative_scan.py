@@ -68,7 +68,8 @@ class Feedback:
 
 class CooperativeScan(ContactScanTrajectoryNode):
     def __init__(self):
-        super().__init__()
+        # Use the latest compensated sample, just as for the stamped TCP feedback.
+        super().__init__(wrench_depth=1)
         self.cfg = Settings(**{
             k: self.declare_parameter('coop.'+k, v).value
             for k, v in asdict(Settings()).items()})

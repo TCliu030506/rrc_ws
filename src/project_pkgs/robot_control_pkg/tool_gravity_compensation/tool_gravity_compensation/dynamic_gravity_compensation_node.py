@@ -2,12 +2,14 @@
 
 import json
 import os
+from time import monotonic_ns
 
 import numpy as np
 import rclpy
 from geometry_msgs.msg import WrenchStamped
 from geometry_msgs.msg import AccelStamped
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformException, TransformListener
 
@@ -25,6 +27,9 @@ class DynamicGravityCompensationNode(Node):
 
         self.declare_parameter('wrench_in_topic', '/external_force_torque_wrench')
         self.declare_parameter('wrench_out_topic', '/external_force_torque_wrench_compensated')
+        raw_depth = self.declare_parameter('raw_wrench_depth', 100).value
+        if raw_depth < 1:
+            raise ValueError('raw_wrench_depth must be positive')
         comp_depth = self.declare_parameter('compensated_wrench_depth', 100).value
         if comp_depth < 1:
             raise ValueError('compensated_wrench_depth must be positive')
@@ -90,11 +95,17 @@ class DynamicGravityCompensationNode(Node):
         self.tare_sum = np.zeros(6)
         self.tare_offset = np.zeros(6)
 
+        # Zero requests the latest TF each time. No transform values are cached.
+        self._latest_tf = Time()
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
         self.latest_accel = None
-        self.sub = self.create_subscription(WrenchStamped, self.wrench_in_topic, self.wrench_cb, 100)
+        best_effort = self.declare_parameter('raw_wrench_best_effort', False).value
+        raw_qos = QoSProfile(depth=raw_depth)
+        if best_effort:
+            raw_qos.reliability = ReliabilityPolicy.BEST_EFFORT
+        self.sub = self.create_subscription(WrenchStamped, self.wrench_in_topic, self.wrench_cb, raw_qos)
         if self.enable_inertia_compensation:
             self.accel_sub = self.create_subscription(
                 AccelStamped,
@@ -108,7 +119,8 @@ class DynamicGravityCompensationNode(Node):
 
         self.get_logger().info(
             'Dynamic gravity compensation ready. '
-            f'in={self.wrench_in_topic}, out={self.wrench_out_topic}, depth={comp_depth}, '
+            f'in={self.wrench_in_topic}, out={self.wrench_out_topic}, raw_depth={raw_depth}, depth={comp_depth}, '
+            f'raw_qos={raw_qos.reliability.name}, '
             f'model={self.gravity_wrench_topic}, world={self.world_frame}, '
             f'sensor={self.sensor_frame}, links={self.link_frames}, '
             f'inertia_enabled={self.enable_inertia_compensation}, '
@@ -170,11 +182,10 @@ class DynamicGravityCompensationNode(Node):
         )
 
     def _gravity_vector_sensor(self):
-        tf_msg = self.tf_buffer.lookup_transform(
-            self.world_frame,
-            self.sensor_frame,
-            rclpy.time.Time(),
-        )
+        # Humble lookup_transform also does a can_transform check. With no
+        # timeout, query once and let wrench_cb handle missing TF as before.
+        tf_msg = self.tf_buffer.lookup_transform_core(
+            self.world_frame, self.sensor_frame, self._latest_tf)
         q = tf_msg.transform.rotation
         rot_ws = quat_to_rot(q.x, q.y, q.z, q.w)
         g_world = np.array([0.0, 0.0, -self.gravity_norm], dtype=float)
@@ -183,11 +194,8 @@ class DynamicGravityCompensationNode(Node):
     def _link_transform_snapshot(self):
         transforms = []
         for link_frame in self.link_frames:
-            tf_msg = self.tf_buffer.lookup_transform(
-                self.sensor_frame,
-                link_frame,
-                rclpy.time.Time(),
-            )
+            tf_msg = self.tf_buffer.lookup_transform_core(
+                self.sensor_frame, link_frame, self._latest_tf)
             t = tf_msg.transform.translation
             q = tf_msg.transform.rotation
             transforms.append({
@@ -252,6 +260,8 @@ class DynamicGravityCompensationNode(Node):
         return force_model, torque_model
 
     def wrench_cb(self, msg: WrenchStamped):
+        started = monotonic_ns()
+        input_age = self.get_clock().now().nanoseconds - Time.from_msg(msg.header.stamp).nanoseconds
         try:
             g_sensor = self._gravity_vector_sensor()
             transforms = self._link_transform_snapshot()
@@ -300,7 +310,16 @@ class DynamicGravityCompensationNode(Node):
         comp.wrench.torque.x = float(msg.wrench.torque.x - torque_model[0])
         comp.wrench.torque.y = float(msg.wrench.torque.y - torque_model[1])
         comp.wrench.torque.z = float(msg.wrench.torque.z - torque_model[2])
+        ready = monotonic_ns()
         self.pub_comp.publish(comp)
+        sent = monotonic_ns()
+        # Diagnostic only. Keep the sensor timestamp for the controller's freshness check.
+        if input_age + sent - started >= 20_000_000:
+            self.get_logger().warn(
+                f'Wrench latency ms: input={input_age / 1e6:.2f} '
+                f'tf_model={(ready - started) / 1e6:.2f} publish={(sent - ready) / 1e6:.2f}',
+                throttle_duration_sec=1.0,
+            )
 
         model = WrenchStamped()
         model.header = msg.header

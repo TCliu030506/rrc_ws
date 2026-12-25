@@ -36,7 +36,7 @@ class ContactScanTrajectoryNode(Node):
     实际柔顺补偿仍由 `robot_admittance_control` 在工具坐标系下完成。
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, wrench_depth: int = 10) -> None:
         super().__init__('contact_scan_trajectory_node')
 
         # 输入/输出话题。desired_* 继续复用现有导纳控制器接口。
@@ -198,7 +198,7 @@ class ContactScanTrajectoryNode(Node):
             WrenchStamped,
             self.compensated_wrench_topic,
             self._on_wrench,
-            10,
+            wrench_depth,
         )
         self.create_timer(1.0 / self.publish_rate, self._on_timer)
 

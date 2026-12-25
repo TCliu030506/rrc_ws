@@ -61,6 +61,7 @@ def _plan(context):
         parameters=[params, {
             'asm_version': 5, 'v5_output_dir': str(run),
             'tool_mount_rz': 1.5707963267948966,  # V5 探头安装角 +90°
+            'concave_normal_smoothing_alpha': 1.0,
             'roi_max_cluster_size': 1_000_000,
             'flange_T_camera': [float(x) for row in matrix for x in row],
         }],

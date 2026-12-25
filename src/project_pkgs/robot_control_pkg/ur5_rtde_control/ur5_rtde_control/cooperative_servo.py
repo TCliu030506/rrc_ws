@@ -1,6 +1,7 @@
 """Stamped base -> tool0 only. One scan per process. No TF lookup or implicit restart."""
 import math
 import time
+import traceback
 
 import rclpy
 from geometry_msgs.msg import Pose, PoseStamped
@@ -39,7 +40,8 @@ def check_delta(a, b, linear, angular):
 class ServoGuard:
     """Single-threaded callbacks. Check sender and receiver clocks on every resend."""
 
-    def __init__(self, control, receive, lookahead, gain):
+    def __init__(self, control, receive, lookahead, gain, logger=None):
+        self.logger = logger
         self.c, self.r = control, receive
         self.lookahead, self.gain = lookahead, gain
         self.status = 'ready'
@@ -50,17 +52,30 @@ class ServoGuard:
         self.timeout = .05
         self.attempted = False
 
-    def stop(self, reason):
+    def stop(self, reason, *, cause=None):
         if self.terminal:
             return
         self.terminal, self.target = True, None
         self.status = reason
+        result = 'not_attempted'
         if self.attempted:
             try:
-                if not self.c.servoStop():
+                if self.c.servoStop():
+                    result = 'true'
+                else:
+                    result = 'false'
                     self.status = 'fault:servoStop returned false'
             except Exception as exc:
+                result = repr(exc)
                 self.status = 'fault:servoStop failed ' + str(exc)
+
+        # Stop first. Keep the initiating fault even if servoStop changes the status.
+        if self.logger is not None and self.status.startswith('fault:'):
+            message = (f'V5 servo stop phase={self.phase} first_reason={reason!r} '
+                       f'servoStop={result}')
+            if cause is not None:
+                message += '\n' + ''.join(traceback.format_exception(cause)).rstrip()
+            self.logger.error(message)
 
     def state(self, phase):
         phases = ('approach', 'pre_contact', 'contact_settle', 'contact_scan',
@@ -92,7 +107,7 @@ class ServoGuard:
                 check_delta(target, self.target, min(.003, .09*dt+.0003), .12*dt+.001)
             self.target, self.stamp, self.receipt = target, t, mono
         except Exception as exc:
-            self.stop('fault:' + str(exc))
+            self.stop('fault:' + str(exc), cause=exc)
 
     def tick(self, now, mono):
         if self.target is None or self.terminal:
@@ -110,7 +125,7 @@ class ServoGuard:
                 raise ValueError('servoL rejected')
             self.status = 'running'
         except Exception as exc:
-            self.stop('fault:' + str(exc))
+            self.stop('fault:' + str(exc), cause=exc)
 
 
 class CooperativeServo(Node):
@@ -130,7 +145,7 @@ class CooperativeServo(Node):
             self.r = rtde_receive.RTDEReceiveInterface(ip)
             if not (self.c.isConnected() and self.r.isConnected() and self.c.setTcp([0.]*6)):
                 raise RuntimeError('RTDE or zero TCP initialization failed')
-            self.guard = ServoGuard(self.c, self.r, lookahead, gain)
+            self.guard = ServoGuard(self.c, self.r, lookahead, gain, self.get_logger())
             self.debug = self.create_publisher(Pose, '/arm_desired_pose_tool0', 1)
             self.status = self.create_publisher(String, '/scan/cooperative/servo_status', 1)
             self.create_subscription(
@@ -169,7 +184,6 @@ class CooperativeServo(Node):
         else:
             self.guard.tick(self._now(), time.monotonic())
         if self.guard.terminal:
-            self.get_logger().error(self.guard.status)
             self._heartbeat()
 
     def _close(self):

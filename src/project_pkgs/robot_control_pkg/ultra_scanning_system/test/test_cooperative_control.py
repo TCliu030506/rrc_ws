@@ -46,18 +46,60 @@ def test_initial_fk_inverse_and_moment(j):
     assert tip_moment(j, force(25., j, 7.)) == pytest.approx((0., 0., 0.), abs=1.e-9)
 
 
-@pytest.mark.parametrize('axis,sign', [(1, 1), (1, -1), (2, 1), (2, -1)])
-def test_recenter_direction_in_plan_frame(axis, sign):
+@pytest.mark.parametrize('sign', [1, -1])
+def test_ry_recenters_in_plan_frame(sign):
     c = seated()
-    j = [.039, 0., 0.]
-    j[axis] = sign*.06
+    j = (.039, 0., sign*.06)
     for _ in range(300):
         o = c.step('contact_scan', .005, PLAN, j, force(25., j), 25.)
     rel = compose_transform(invert_transform(PLAN), compose_transform(o.tool, tool_tip(*JOINTS)))
-    assert o.correction[axis-1]*sign > 0.
-    assert o.correction[2-axis] == 0.
-    assert rel[1][axis-1]*sign > 0.
-    assert abs(o.correction[axis-1]) <= c.c.center_speed*1.5
+    assert o.correction[0] == 0.
+    assert 0. < o.correction[1]*sign <= c.c.center_speed*1.5
+    assert rel[1][1]*sign > 0.
+
+
+@pytest.mark.parametrize('delta', [-.016, .005, .016])
+def test_rx_tracks_probe_orientation_with_nonzero_ry(delta):
+    c = CooperativeControl(Settings(center_x=.003))
+    home = (.05, .012, -.009)
+    for phase in ('approach', 'pre_contact'):
+        c.step(phase, .005, PLAN, home, ZERO, 0.)
+    j = (.046, home[1]+delta, .03)
+    for _ in range(100):
+        o = c.step('contact_settle', .005, PLAN, j, force(15., j), 15.)
+    assert o.correction == (0., 0.)
+    for i in range(600):
+        prev = o
+        o = c.step('contact_scan', .005, PLAN, j, force(15., j), 15.)
+        assert abs(o.correction[0]-prev.correction[0]) <= c.c.rx_track_speed*.005+1.e-12
+        if i == 0:
+            assert abs(o.correction[0]) == pytest.approx(radians(.005))
+    assert o.correction[0] == pytest.approx(-delta)
+    assert o.correction[1] > 0.
+    # Compose back through both joints at the commanded slide reference.
+    tip = compose_transform(o.tool, tool_tip(c.c.free_slide-o.reference, *j[1:]))
+    pos, rot = compose_transform(invert_transform(PLAN), tip)
+    assert pos == pytest.approx((0., 0., o.offset), abs=1.e-8)
+    assert (rot[0], rot[2]) == pytest.approx((0., 0.), abs=1.e-8)
+    assert rot[1] > 0.  # the remaining relative rotation is Ry alone
+
+
+def test_rx_target_reverses_and_freezes_on_retract():
+    c = seated(rx_track_limit=radians(2.))
+    for angle, expected in ((.06, -radians(2.)), (-.06, radians(2.)), (0., 0.)):
+        j = (.039, angle, 0.)
+        for _ in range(1800):
+            o = c.step('contact_scan', .005, PLAN, j, force(25., j), 25.)
+        assert o.correction[0] == pytest.approx(expected, abs=1.e-8)
+        if angle < 0.:
+            before = o.correction
+            for _ in range(100):
+                o = c.step('contact_scan', .005, PLAN, JOINTS, force(25., JOINTS, 10.), 25.)
+            assert o.limited and o.correction == before
+    j = (.039, .01, 0.)
+    o = c.step('contact_scan', .005, PLAN, j, force(25., j), 25.)
+    r = c.step('retract', .005, PLAN, JOINTS, ZERO, 0.)
+    assert r.correction == o.correction and r.tool == o.tool
 
 
 def test_z_direction_initial_inhibition_filter_and_freeze():
@@ -123,6 +165,32 @@ def test_lateral_warning_limits_motion_without_timing_out(phase, side):
     assert c.overload == 0.
     with pytest.raises(Trip, match='lateral force'):
         c.step(phase, .005, PLAN, j, force(24., j, 30.), 25.)
+
+
+@pytest.mark.parametrize('rx, side', [(.105, 0.), (-.06, 9.), (-.12, 12.)])
+def test_rx_tracks_through_rx_and_lateral_warnings_only_in_scan(rx, side):
+    c = seated()
+    j = (.039, rx, .04)
+    w = force(14., j, side)
+    for _ in range(50):
+        out = c.step('contact_settle', .005, PLAN, j, w, 15.)
+        assert out.correction == (0., 0.) and not out.settled
+    for _ in range(100):
+        out = c.step('contact_scan', .005, PLAN, j, w, 15.)
+        assert out.limited and not out.centering and out.speed <= 0.
+        assert out.correction[1] == 0.
+    assert out.correction[0] == pytest.approx(c.c.rx_track_speed * .5 * (-1 if rx > 0 else 1))
+
+
+@pytest.mark.parametrize('slide, ry, axial', [
+    (.039, .105, 15.), (.039, -.105, 15.), (.033, 0., 15.),
+    (.0495, 0., 15.), (.039, 0., 11.), (.039, 0., 19.),
+])
+def test_rx_and_lateral_warnings_do_not_override_other_holds(slide, ry, axial):
+    c = seated()
+    j = (slide, .12, ry)
+    out = c.step('contact_scan', .005, PLAN, j, force(axial, j, 12.), 15.)
+    assert out.limited and out.correction == (0., 0.)
 
 
 def test_moment_blocks_both_axes_and_push_without_clearing_offsets():
@@ -221,7 +289,7 @@ def test_fault_is_terminal(j, f, dt):
         c.step('contact_scan', .005, PLAN, JOINTS, force(25.), 25.)
 
 
-@pytest.mark.parametrize('kw', [dict(free_slide=.03), dict(stroke_trip=.04),
+@pytest.mark.parametrize('kw', [dict(free_slide=.03), dict(stroke_trip=.04), dict(rx_track_limit=.28),
                                 dict(moment_warn=5.01), dict(mass=0.), dict(side_warn=30.), dict(angle_tau=nan)])
 def test_validation(kw):
     with pytest.raises(Trip):
@@ -241,6 +309,11 @@ def test_timestamp_skew_and_receipt(monkeypatch):
         f.read(10.01, 4.2)
     h.stamp.nanosec = 30_000_000
     f.put(1, h, 2.)
+    assert f.cfg.max_skew == f.cfg.max_gap == .05
+    assert f.read(10.04, 4.04) == ((2., 2, 3), 'tcp')
+    with pytest.raises(Trip, match='stale/future feedback'):
+        f.read(10.051, 4.04)
+    f.cfg = replace(f.cfg, max_skew=.025)
     with pytest.raises(Trip, match='skew'):
         f.read(10.04, 4.04)
 
@@ -302,18 +375,17 @@ def test_reject_first(fault):
     g.c.servoL.assert_not_called()
 
 
-@pytest.mark.parametrize('axis', [1, 2])
-def test_dead_zone_and_correction_bound(axis):
+def test_ry_dead_zone_and_correction_bound():
     c = seated()
     j = [.039, 0., 0.]
-    j[axis] = .005
+    j[2] = .005
     for _ in range(100):
         o = c.step('contact_scan', .005, PLAN, j, force(25., j), 25.)
     assert o.correction == (0., 0.)
-    j[axis] = .09
+    j[2] = .09
     for _ in range(2300):
         o = c.step('contact_scan', .005, PLAN, j, force(25., j), 25.)
-    assert o.correction[axis-1] == c.c.center_limit
+    assert o.correction[1] == c.c.center_limit
 
 
 def test_servo_state_out_of_order_and_unexpected_restart():
